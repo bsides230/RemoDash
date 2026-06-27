@@ -268,7 +268,8 @@
                 <input type="text" class="path-input" id="current-path" onkeydown="if(event.key==='Enter') navigate(this.value)">
             </div>
 
-            <button class="tool-btn" onclick="triggerUpload()">Upload</button>
+            <button class="tool-btn" onclick="triggerUpload()">Upload Files</button>
+            <button class="tool-btn" onclick="triggerUploadFolder()">Upload Folder</button>
             <button class="tool-btn" onclick="triggerDownload()">Download</button>
             <div style="width:1px; height:16px; background:var(--border-color); margin:0 4px;"></div>
             <button class="tool-btn" id="btn-zip" onclick="triggerArchive()" style="display:none;">Zip</button>
@@ -314,6 +315,7 @@
         <div id="upload-bar-bg"><div id="upload-bar-fill"></div></div>
     </div>
     <input type="file" id="inp-upload" multiple style="display:none;" onchange="handleUpload(this.files)">
+    <input type="file" id="inp-upload-folder" multiple webkitdirectory directory style="display:none;" onchange="handleUpload(this.files)">
 
     <div id="modal-create" class="modal-overlay">
         <div class="modal">
@@ -1078,12 +1080,20 @@
 
         // --- Upload/Download ---
         function triggerUpload() { document.getElementById('inp-upload').click(); }
+        function triggerUploadFolder() { document.getElementById('inp-upload-folder').click(); }
         function handleUpload(files) {
             if(files.length === 0) return;
             const tab = tabs[activeTabIndex];
             const formData = new FormData();
             formData.append('path', tab.path);
-            for(let i=0; i<files.length; i++) formData.append('files', files[i]);
+            for(let i=0; i<files.length; i++) {
+                formData.append('files', files[i]);
+                if (files[i].webkitRelativePath) {
+                    formData.append('relative_paths', files[i].webkitRelativePath);
+                } else {
+                    formData.append('relative_paths', '');
+                }
+            }
             const ui = document.getElementById('upload-status');
             const bar = document.getElementById('upload-bar-fill');
             const txt = document.getElementById('upload-percent');
@@ -1101,8 +1111,9 @@
                 if(xhr.status === 200) { bar.style.width = '100%'; txt.innerText = '100%'; setTimeout(() => { ui.style.display = 'none'; reload(); }, 1000); }
                 else { alert("Upload failed"); ui.style.display = 'none'; }
                 document.getElementById('inp-upload').value = '';
+                document.getElementById('inp-upload-folder').value = '';
             };
-            xhr.onerror = () => { alert("Upload error"); ui.style.display = 'none'; document.getElementById('inp-upload').value = ''; };
+            xhr.onerror = () => { alert("Upload error"); ui.style.display = 'none'; document.getElementById('inp-upload').value = ''; document.getElementById('inp-upload-folder').value = ''; };
             xhr.send(formData);
         }
         async function triggerArchive() {
@@ -1218,6 +1229,82 @@
                 document.body.appendChild(a); a.click(); a.remove(); window.URL.revokeObjectURL(url);
             } catch(e) { alert("Download failed: " + e.message); } finally { btn.innerText = oldText; btn.disabled = false; }
         }
-    </script>
+
+        // --- Drag and Drop ---
+        const dndZone = document.getElementById('file-scroll-container');
+        dndZone.addEventListener('dragover', (e) => {
+            e.preventDefault();
+            dndZone.style.background = 'var(--bg-hover)';
+        });
+        dndZone.addEventListener('dragleave', (e) => {
+            e.preventDefault();
+            dndZone.style.background = 'var(--bg-core)';
+        });
+        dndZone.addEventListener('drop', async (e) => {
+            e.preventDefault();
+            dndZone.style.background = 'var(--bg-core)';
+
+            if (!e.dataTransfer || !e.dataTransfer.items) return;
+
+            const entries = [];
+            for (let i = 0; i < e.dataTransfer.items.length; i++) {
+                const item = e.dataTransfer.items[i];
+                if (item.kind === 'file') {
+                    const entry = item.webkitGetAsEntry ? item.webkitGetAsEntry() : item.getAsEntry();
+                    if (entry) {
+                        entries.push(entry);
+                    } else {
+                        // Fallback for browsers that don't support webkitGetAsEntry
+                        entries.push(item.getAsFile());
+                    }
+                }
+            }
+
+            const allFiles = [];
+
+            const readEntry = async (entry, path = '') => {
+                if (!entry) return;
+                if (entry.isFile) {
+                    const file = await new Promise((resolve) => entry.file(resolve));
+                    if (path) {
+                        // Attach custom relative path for upload logic
+                        Object.defineProperty(file, 'webkitRelativePath', {
+                            value: path + file.name,
+                            writable: false
+                        });
+                    }
+                    allFiles.push(file);
+                } else if (entry.isDirectory) {
+                    const dirReader = entry.createReader();
+                    const readEntries = () => {
+                        return new Promise((resolve, reject) => {
+                            dirReader.readEntries(async (entries) => {
+                                if (entries.length === 0) {
+                                    resolve();
+                                } else {
+                                    for (let i = 0; i < entries.length; i++) {
+                                        await readEntry(entries[i], path + entry.name + '/');
+                                    }
+                                    await readEntries();
+                                    resolve();
+                                }
+                            }, reject);
+                        });
+                    };
+                    await readEntries();
+                } else if (entry instanceof File) {
+                    allFiles.push(entry);
+                }
+            };
+
+            for (const entry of entries) {
+                await readEntry(entry);
+            }
+
+            if (allFiles.length > 0) {
+                handleUpload(allFiles);
+            }
+        });
+</script>
 </body>
 </html>

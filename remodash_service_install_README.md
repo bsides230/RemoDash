@@ -8,7 +8,7 @@ This script installs RemoDash as a persistent `systemd` service so it:
 
 ## Files
 
-- `install_remodash_service.py`
+- `irs.py`
 
 ## Usage
 
@@ -24,7 +24,7 @@ python3 server.py
 If that works, stop it and run:
 
 ```bash
-python3 install_remodash_service.py
+python3 irs.py
 ```
 
 ## Options
