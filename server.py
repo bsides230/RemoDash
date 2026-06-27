@@ -2782,6 +2782,11 @@ async def upload_files(path: str = Form(...), files: List[UploadFile] = File(...
     if not target_dir.is_dir():
          raise HTTPException(status_code=400, detail="Target path is not a directory")
 
+    def _save_file(upload_file: UploadFile, temp_path, file_path):
+        with open(temp_path, "wb") as f:
+            shutil.copyfileobj(upload_file.file, f)
+        os.replace(temp_path, file_path)
+
     results = []
     try:
         for idx, file in enumerate(files):
@@ -2804,9 +2809,7 @@ async def upload_files(path: str = Form(...), files: List[UploadFile] = File(...
             # Atomic write
             temp_path = file_path.with_suffix('.tmp.upload')
             try:
-                with open(temp_path, "wb") as f:
-                    shutil.copyfileobj(file.file, f)
-                os.replace(temp_path, file_path)
+                await asyncio.to_thread(_save_file, file, temp_path, file_path)
                 results.append(file.filename)
             except Exception as e:
                 if temp_path.exists():
@@ -2816,6 +2819,7 @@ async def upload_files(path: str = Form(...), files: List[UploadFile] = File(...
                         pass
                 raise e
     except Exception as e:
+        await logger.emit("Error", f"File upload failed: {str(e)}", "FileExplorer")
         raise HTTPException(status_code=500, detail=str(e))
 
     return {"success": True, "uploaded": results}
