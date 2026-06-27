@@ -2824,6 +2824,45 @@ async def upload_files(path: str = Form(...), files: List[UploadFile] = File(...
 
     return {"success": True, "uploaded": results}
 
+@app.post("/api/files/verify_upload", dependencies=[Depends(verify_token)])
+async def verify_upload(req: Request):
+    """Verifies that a list of uploaded files exists and matches the expected size."""
+    try:
+        data = await req.json()
+        target_path = data.get("path")
+        files = data.get("files", []) # list of dicts: {"relative_path": "...", "size": 123}
+
+        base_dir = check_path_access(target_path)
+        if not base_dir.is_dir():
+             raise HTTPException(status_code=400, detail="Target path is not a directory")
+
+        results = {"missing": [], "size_mismatch": [], "verified": 0}
+
+        for f in files:
+            rel_path = f.get("relative_path")
+            expected_size = f.get("size")
+
+            # Sanitization
+            if ".." in rel_path or rel_path.startswith("/"):
+                results["missing"].append(rel_path)
+                continue
+
+            file_path = base_dir / rel_path
+
+            if not file_path.exists() or not file_path.is_file():
+                results["missing"].append(rel_path)
+                continue
+
+            if file_path.stat().st_size != expected_size:
+                results["size_mismatch"].append(rel_path)
+                continue
+
+            results["verified"] += 1
+
+        return results
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
 @app.post("/api/files/zip", dependencies=[Depends(verify_token)])
 async def download_zip(req: FilesListRequest, background_tasks: BackgroundTasks):
     """Creates a temporary zip of requested files/folders and serves it."""

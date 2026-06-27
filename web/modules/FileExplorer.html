@@ -307,12 +307,50 @@
     </div>
 
     <!-- Modals -->
-    <div id="upload-status">
-        <div style="font-size:11px; color:var(--text-head); display:flex; justify-content:space-between;">
-            <span>Uploading...</span>
-            <span id="upload-percent">0%</span>
+    <div id="modal-upload-status" class="modal-overlay" style="display:none; z-index: 10000;">
+        <div class="modal" style="min-width: 400px; width: 50%;">
+            <h3 id="modal-upload-title">Upload Status</h3>
+
+            <div style="margin-top: 15px;">
+                <div style="font-size:11px; color:var(--text-head); display:flex; justify-content:space-between; margin-bottom: 5px;">
+                    <span id="modal-upload-text">Uploading...</span>
+                    <span id="modal-upload-percent">0%</span>
+                </div>
+                <div id="modal-upload-bar-bg" style="width: 100%; height: 6px; background: var(--bg-hover); border-radius: 3px; overflow: hidden; margin-bottom: 10px;">
+                    <div id="modal-upload-bar-fill" style="width: 0%; height: 100%; background: var(--brand-color); transition: width 0.1s linear;"></div>
+                </div>
+
+                <div id="modal-upload-details-toggle" style="font-size: 11px; color: var(--text-dim); cursor: pointer; display: flex; align-items: center; gap: 5px; margin-bottom: 10px;" onclick="toggleUploadDetails()">
+                    <span id="modal-upload-toggle-icon">▶</span> Details
+                </div>
+
+                <div id="modal-upload-details" style="display: none; flex-direction: column; gap: 5px; font-size: 11px; color: var(--text-dim); background: var(--bg-core); padding: 10px; border-radius: 4px; border: 1px solid var(--border-color); max-height: 200px; overflow-y: auto;">
+                    <div style="display: flex; justify-content: space-between;">
+                        <span>Data Moved:</span>
+                        <span id="modal-upload-data">0 B / 0 B</span>
+                    </div>
+                    <div style="display: flex; justify-content: space-between;">
+                        <span>Time Elapsed / Estimated:</span>
+                        <span id="modal-upload-time">00:00 / 00:00</span>
+                    </div>
+                    <div style="display: flex; justify-content: space-between;">
+                        <span>Files:</span>
+                        <span id="modal-upload-files">0 / 0</span>
+                    </div>
+                    <div id="modal-upload-error-log-container" style="display: none; margin-top: 10px; border-top: 1px solid var(--border-color); padding-top: 10px;">
+                        <span style="color: #ff5555; margin-bottom: 5px; display: block;">Errors:</span>
+                        <pre id="modal-upload-error-log" style="margin: 0; font-family: 'JetBrains Mono', monospace; white-space: pre-wrap; font-size: 10px;"></pre>
+                    </div>
+                </div>
+            </div>
+
+            <div class="modal-footer" style="margin-top: 20px;">
+                <button class="tool-btn" id="btn-upload-cancel" onclick="cancelUpload()">Cancel</button>
+                <button class="tool-btn" id="btn-upload-verify" style="display:none;" onclick="verifyUpload()">Verify</button>
+                <button class="tool-btn primary" id="btn-upload-retry" style="display:none;" onclick="retryFailedUploads()">Retry Failed</button>
+                <button class="tool-btn primary" id="btn-upload-ok" style="display:none;" onclick="closeUploadModal()">OK</button>
+            </div>
         </div>
-        <div id="upload-bar-bg"><div id="upload-bar-fill"></div></div>
     </div>
     <input type="file" id="inp-upload" multiple style="display:none;" onchange="handleUpload(this.files)">
     <input type="file" id="inp-upload-folder" multiple webkitdirectory directory style="display:none;" onchange="handleUpload(this.files)">
@@ -1078,17 +1116,63 @@
             return '📄';
         }
 
+        // --- Upload Modal Helpers ---
+        function toggleUploadDetails() {
+            const details = document.getElementById('modal-upload-details');
+            const icon = document.getElementById('modal-upload-toggle-icon');
+            if (details.style.display === 'none') {
+                details.style.display = 'flex';
+                icon.innerText = '▼';
+            } else {
+                details.style.display = 'none';
+                icon.innerText = '▶';
+            }
+        }
+
+        function closeUploadModal() {
+            document.getElementById('modal-upload-status').style.display = 'none';
+            reload();
+        }
+
         // --- Upload/Download ---
         function triggerUpload() { document.getElementById('inp-upload').click(); }
         function triggerUploadFolder() { document.getElementById('inp-upload-folder').click(); }
-        async function handleUpload(files) {
-            if(files.length === 0) return;
-            const tab = tabs[activeTabIndex];
+        let currentUploadXHRs = [];
+        let uploadIsCancelled = false;
+        let failedUploadFiles = [];
+        let uploadTargetTabPath = "";
 
-            const ui = document.getElementById('upload-status');
-            const bar = document.getElementById('upload-bar-fill');
-            const txt = document.getElementById('upload-percent');
-            ui.style.display = 'flex'; bar.style.width = '0%'; txt.innerText = '0%';
+        async function handleUpload(filesToUpload) {
+            if(filesToUpload.length === 0) return;
+            const files = Array.from(filesToUpload); // Convert to array to support slicing/retry easily
+            lastUploadedFilesOriginal = files;
+            const tab = tabs[activeTabIndex];
+            uploadTargetTabPath = tab.path;
+
+            uploadIsCancelled = false;
+            currentUploadXHRs = [];
+            failedUploadFiles = [];
+
+            const ui = document.getElementById('modal-upload-status');
+            const bar = document.getElementById('modal-upload-bar-fill');
+            const txt = document.getElementById('modal-upload-percent');
+            const lbl = document.getElementById('modal-upload-text');
+
+            // Buttons
+            document.getElementById('btn-upload-cancel').style.display = 'inline-block';
+            document.getElementById('btn-upload-ok').style.display = 'none';
+            document.getElementById('btn-upload-verify').style.display = 'none';
+            document.getElementById('btn-upload-retry').style.display = 'none';
+            document.getElementById('modal-upload-title').innerText = 'Upload Status';
+
+            // Reset error log
+            document.getElementById('modal-upload-error-log-container').style.display = 'none';
+            document.getElementById('modal-upload-error-log').innerText = '';
+
+            ui.style.display = 'flex';
+            bar.style.width = '0%';
+            txt.innerText = '0%';
+            lbl.innerText = 'Uploading...';
 
             // Calculate total size for progress tracking
             let totalBytes = 0;
@@ -1096,21 +1180,59 @@
                 totalBytes += files[i].size;
             }
             let totalUploaded = 0;
+            let filesUploaded = 0;
             let uploadErrors = 0;
+            const startTime = Date.now();
+
+            const formatTime = (seconds) => {
+                if (!isFinite(seconds) || seconds < 0) return "--:--";
+                const m = Math.floor(seconds / 60);
+                const s = Math.floor(seconds % 60);
+                return `${m.toString().padStart(2, '0')}:${s.toString().padStart(2, '0')}`;
+            };
 
             const updateProgress = () => {
-                let percent = 100;
+                let percent = 0;
                 if (totalBytes > 0) {
                     percent = (totalUploaded / totalBytes) * 100;
+                } else if (files.length > 0) {
+                    percent = (filesUploaded / files.length) * 100; // Fallback for 0-byte files
                 }
+
+                percent = Math.min(100, percent);
+
                 bar.style.width = percent + '%';
                 txt.innerText = Math.round(percent) + '%';
+
+                // Details
+                document.getElementById('modal-upload-data').innerText = `${formatSize(totalUploaded)} / ${formatSize(totalBytes)}`;
+                document.getElementById('modal-upload-files').innerText = `${filesUploaded} / ${files.length}`;
+
+                const elapsedMs = Date.now() - startTime;
+                const elapsedSec = elapsedMs / 1000;
+                let estimatedSec = 0;
+                if (totalUploaded > 0 && percent < 100) {
+                    const bytesPerSec = totalUploaded / elapsedSec;
+                    const bytesRemaining = totalBytes - totalUploaded;
+                    estimatedSec = bytesRemaining / bytesPerSec;
+                }
+
+                document.getElementById('modal-upload-time').innerText = `${formatTime(elapsedSec)} / ${formatTime(estimatedSec)}`;
+            };
+
+            const appendError = (filename, errorMsg) => {
+                const logContainer = document.getElementById('modal-upload-error-log-container');
+                const logNode = document.getElementById('modal-upload-error-log');
+                logContainer.style.display = 'block';
+                logNode.innerText += `[FAILED] ${filename} - ${errorMsg}\n`;
             };
 
             const uploadFile = (file) => {
                 return new Promise((resolve, reject) => {
+                    if (uploadIsCancelled) return reject(new Error("Cancelled"));
+
                     const formData = new FormData();
-                    formData.append('path', tab.path);
+                    formData.append('path', uploadTargetTabPath);
                     formData.append('files', file);
                     if (file.webkitRelativePath) {
                         formData.append('relative_paths', file.webkitRelativePath);
@@ -1119,11 +1241,14 @@
                     }
 
                     const xhr = new XMLHttpRequest();
+                    currentUploadXHRs.push(xhr);
+
                     xhr.open('POST', `${coreUrl}/api/files/upload`, true);
                     if(authToken) xhr.setRequestHeader('X-Token', authToken);
 
                     let lastLoaded = 0;
                     xhr.upload.onprogress = (e) => {
+                        if (uploadIsCancelled) { xhr.abort(); return; }
                         if (e.lengthComputable) {
                             const diff = e.loaded - lastLoaded;
                             totalUploaded += diff;
@@ -1133,33 +1258,62 @@
                     };
 
                     xhr.onload = () => {
+                        const index = currentUploadXHRs.indexOf(xhr);
+                        if (index > -1) currentUploadXHRs.splice(index, 1);
+
                         if(xhr.status === 200) {
+                            filesUploaded++;
+                            updateProgress();
                             resolve();
                         } else {
                             uploadErrors++;
-                            reject(new Error("Upload failed"));
+                            const errText = xhr.responseText || xhr.statusText;
+                            appendError(file.webkitRelativePath || file.name, `Server Error ${xhr.status}: ${errText}`);
+                            failedUploadFiles.push(file);
+                            resolve(); // resolve so the queue keeps moving, error tracked separately
                         }
                     };
+
                     xhr.onerror = () => {
-                        uploadErrors++;
-                        reject(new Error("Upload error"));
+                        const index = currentUploadXHRs.indexOf(xhr);
+                        if (index > -1) currentUploadXHRs.splice(index, 1);
+
+                        if (!uploadIsCancelled) {
+                            uploadErrors++;
+                            appendError(file.webkitRelativePath || file.name, "Network Error");
+                            failedUploadFiles.push(file);
+                        }
+                        resolve(); // resolve to keep queue moving
                     };
-                    xhr.send(formData);
+
+                    xhr.onabort = () => {
+                        const index = currentUploadXHRs.indexOf(xhr);
+                        if (index > -1) currentUploadXHRs.splice(index, 1);
+                        resolve();
+                    };
+
+                    try {
+                        xhr.send(formData);
+                    } catch (e) {
+                        appendError(file.webkitRelativePath || file.name, `Exception: ${e.message}`);
+                        failedUploadFiles.push(file);
+                        uploadErrors++;
+                        resolve();
+                    }
                 });
             };
+
+            // Start initial progress UI update
+            updateProgress();
 
             // Batch upload: control concurrency
             const MAX_CONCURRENT = 3;
             let index = 0;
 
             const worker = async () => {
-                while (index < files.length) {
+                while (index < files.length && !uploadIsCancelled) {
                     const fileIndex = index++;
-                    try {
-                        await uploadFile(files[fileIndex]);
-                    } catch (e) {
-                        console.error("Failed to upload", files[fileIndex].name, e);
-                    }
+                    await uploadFile(files[fileIndex]);
                 }
             };
 
@@ -1173,18 +1327,104 @@
             document.getElementById('inp-upload').value = '';
             document.getElementById('inp-upload-folder').value = '';
 
-            if (uploadErrors > 0) {
-                if (window.CustomModals) {
-                    window.CustomModals.alert(`${uploadErrors} file(s) failed to upload. Check server logs.`);
-                } else {
-                    alert(`${uploadErrors} file(s) failed to upload.`);
-                }
-                ui.style.display = 'none';
+            document.getElementById('btn-upload-cancel').style.display = 'none';
+
+            if (uploadIsCancelled) {
+                lbl.innerText = 'Upload Cancelled.';
+                bar.style.background = '#aaaaaa';
+                document.getElementById('btn-upload-ok').style.display = 'inline-block';
+            } else if (uploadErrors > 0) {
+                lbl.innerText = `Upload Completed with ${uploadErrors} Error(s).`;
+                bar.style.background = '#ff5555';
+                document.getElementById('modal-upload-title').innerText = 'Upload Error';
+                document.getElementById('btn-upload-ok').style.display = 'inline-block';
+                document.getElementById('btn-upload-verify').style.display = 'inline-block';
+                document.getElementById('btn-upload-retry').style.display = 'inline-block';
+                // Open details automatically to show errors
+                document.getElementById('modal-upload-details').style.display = 'flex';
+                document.getElementById('modal-upload-toggle-icon').innerText = '▼';
             } else {
-                bar.style.width = '100%'; txt.innerText = '100%';
-                setTimeout(() => { ui.style.display = 'none'; reload(); }, 1000);
+                lbl.innerText = 'Upload Complete!';
+                bar.style.width = '100%';
+                txt.innerText = '100%';
+                bar.style.background = 'var(--brand-color)';
+                document.getElementById('btn-upload-ok').style.display = 'inline-block';
+                document.getElementById('btn-upload-verify').style.display = 'inline-block';
             }
         }
+
+        window.cancelUpload = function() {
+            if (confirm("Are you sure you want to cancel the upload?")) {
+                uploadIsCancelled = true;
+                currentUploadXHRs.forEach(xhr => xhr.abort());
+                currentUploadXHRs = [];
+            }
+        };
+
+        window.retryFailedUploads = function() {
+            if (failedUploadFiles.length > 0) {
+                handleUpload(failedUploadFiles);
+            }
+        };
+
+        let lastUploadedFilesOriginal = [];
+
+        window.verifyUpload = async function() {
+            if (!lastUploadedFilesOriginal || lastUploadedFilesOriginal.length === 0) {
+                alert("No files to verify.");
+                return;
+            }
+
+            const btn = document.getElementById('btn-upload-verify');
+            const originalText = btn.innerText;
+            btn.innerText = "Verifying...";
+            btn.disabled = true;
+
+            try {
+                const filesToVerify = lastUploadedFilesOriginal.map(f => ({
+                    relative_path: f.webkitRelativePath || f.name,
+                    size: f.size
+                }));
+
+                const res = await fetch(`${coreUrl}/api/files/verify_upload`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json', 'X-Token': authToken },
+                    body: JSON.stringify({ path: uploadTargetTabPath, files: filesToVerify })
+                });
+
+                if (!res.ok) throw new Error("Verification request failed");
+                const result = await res.json();
+
+                let msg = `Verification Complete:\n\nVerified: ${result.verified}`;
+                if (result.missing.length > 0) {
+                    msg += `\nMissing: ${result.missing.length}`;
+                    console.warn("Missing files:", result.missing);
+                }
+                if (result.size_mismatch.length > 0) {
+                    msg += `\nSize Mismatch: ${result.size_mismatch.length}`;
+                    console.warn("Size mismatch files:", result.size_mismatch);
+                }
+
+                if (result.missing.length === 0 && result.size_mismatch.length === 0) {
+                    msg = "All files verified successfully!";
+                }
+
+                if (window.CustomModals) {
+                    window.CustomModals.alert(msg);
+                } else {
+                    alert(msg);
+                }
+            } catch (e) {
+                if (window.CustomModals) {
+                    window.CustomModals.alert(`Verification Error: ${e.message}`);
+                } else {
+                    alert(`Verification Error: ${e.message}`);
+                }
+            } finally {
+                btn.innerText = originalText;
+                btn.disabled = false;
+            }
+        };
         async function triggerArchive() {
             const tab = tabs[activeTabIndex];
             if(tab.selected.size === 0) { alert("Please select items to archive."); return; }
