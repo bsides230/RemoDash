@@ -317,6 +317,9 @@
                     <div class="transfer-panel-body" id="transfer-queue-list">
                         <div style="padding: 10px; text-align: center; color: var(--text-dim); font-size: 11px;">No active transfers</div>
                     </div>
+                    <div style="border-top: 1px solid var(--border-color); padding: 8px; text-align: center;">
+                        <span style="font-size: 11px; color: var(--brand-purple); cursor: pointer; text-decoration: underline;" onclick="openTransfersTab()">Show all downloads</span>
+                    </div>
                 </div>
             </div>
             <div style="width:1px; height:16px; background:var(--border-color); margin:0 4px;"></div>
@@ -631,11 +634,22 @@ document.addEventListener('DOMContentLoaded', () => {
             if(!tab) return;
             document.getElementById('current-path').value = tab.path;
             const view = document.getElementById('file-view');
+
+            if (tab.path === 'transfers://') {
+                document.getElementById('check-all').checked = false;
+                const header = document.querySelector('.file-header');
+                if (header) header.style.display = 'none';
+                renderTransfersTabFull();
+                renderTabs();
+                return;
+            }
+
             view.innerHTML = '<div style="padding:20px; text-align:center; color:var(--text-dim)">Loading...</div>';
 
             if(!coreUrl || !authToken) return;
 
             try {
+
                 if (tab.path === 'computer://') {
                      // Load drives
                      const res = await fetch(`${coreUrl}/api/sysinfo`, { headers: { 'X-Token': authToken } });
@@ -672,6 +686,9 @@ document.addEventListener('DOMContentLoaded', () => {
         }
 
         function renderFileList(tab) {
+            const header = document.querySelector('.file-header');
+            if (header) header.style.display = 'grid';
+
             const view = document.getElementById('file-view');
             view.innerHTML = '';
             document.getElementById('check-all').checked = false;
@@ -1134,6 +1151,16 @@ document.addEventListener('DOMContentLoaded', () => {
         function triggerUpload() { document.getElementById('inp-upload').click(); }
         function triggerUploadFolder() { document.getElementById('inp-upload-folder').click(); }
 
+        function openTransfersTab() {
+            document.getElementById('transfer-panel').classList.remove('open');
+            let existingIdx = tabs.findIndex(t => t.path === 'transfers://');
+            if (existingIdx !== -1) {
+                setActiveTab(existingIdx);
+            } else {
+                addNewTab('transfers://');
+            }
+        }
+
         // --- Upload Queue State ---
         let transferQueue = [];
         let isTransferring = false;
@@ -1160,7 +1187,78 @@ document.addEventListener('DOMContentLoaded', () => {
             return p.innerHTML;
         }
 
-        function _doRenderTransferQueue() {
+
+        function clearCompletedTransfers() {
+            transferQueue = transferQueue.filter(i => i.status !== 'completed');
+            renderTransferQueue();
+            const tab = tabs[activeTabIndex];
+            if (tab && tab.path === 'transfers://') {
+                renderTransfersTabFull();
+            }
+        }
+
+        function renderTransfersTabFull() {
+            const view = document.getElementById('file-view');
+            const tab = tabs[activeTabIndex];
+
+            // Re-use current scroll position
+            const scrollContainer = document.getElementById('file-scroll-container');
+            const currentScroll = scrollContainer.scrollTop;
+
+            if (transferQueue.length === 0) {
+                 view.innerHTML = '<div style="padding:20px; text-align:center; color:var(--text-dim)">No transfer history.</div>';
+                 return;
+            }
+
+            let htmlStr = `<div style="padding: 10px; display: flex; justify-content: flex-end;">
+                <button class="tool-btn" onclick="clearCompletedTransfers()">Clear Completed</button>
+            </div>`;
+
+            transferQueue.forEach((item, index) => {
+                let statusColor = "var(--text-dim)";
+                let statusText = item.status;
+                let percent = item.totalBytes > 0 ? Math.round((item.loadedBytes / item.totalBytes) * 100) : 0;
+
+                if (item.status === 'uploading') { statusColor = "var(--brand-purple)"; statusText = `Uploading ${percent}%`; }
+                else if (item.status === 'completed') { statusColor = "#4CAF50"; statusText = "Completed"; percent = 100;}
+                else if (item.status === 'error') { statusColor = "#ff5555"; statusText = "Failed: " + escapeHTML(item.errorMsg || 'Error'); }
+                else if (item.status === 'pending') { statusColor = "var(--text-dim)"; statusText = "Pending"; }
+
+                let speedStr = "--";
+                if (item.status === 'uploading' && item.speedBps > 0) {
+                    speedStr = formatSize(item.speedBps) + '/s';
+                }
+
+                let loadedStr = formatSize(item.loadedBytes);
+                let totalStr = formatSize(item.totalBytes);
+                let safeName = escapeHTML(item.file.name);
+                let safeDest = escapeHTML(item.path);
+
+                htmlStr += `
+                    <div style="padding: 15px; border-bottom: 1px solid var(--border-color); display: flex; flex-direction: column; gap: 8px;">
+                        <div style="display: flex; justify-content: space-between; align-items: flex-start;">
+                            <div>
+                                <div style="font-weight: 600; font-size: 13px; color: var(--text-head);">${safeName}</div>
+                                <div style="font-size: 11px; color: var(--text-dim); font-family: 'JetBrains Mono'; margin-top: 4px;">Destination: ${safeDest}</div>
+                            </div>
+                            <div style="text-align: right;">
+                                <div style="font-weight: bold; color: ${statusColor}; font-size: 12px;">${statusText}</div>
+                                <div style="font-size: 11px; color: var(--text-dim); font-family: 'JetBrains Mono'; margin-top: 4px;">${loadedStr} / ${totalStr}</div>
+                                <div style="font-size: 11px; color: var(--text-dim); font-family: 'JetBrains Mono'; margin-top: 2px;">${speedStr}</div>
+                            </div>
+                        </div>
+                        <div style="width: 100%; height: 6px; background: var(--bg-hover); border-radius: 3px; overflow: hidden;">
+                            <div style="width: ${percent}%; height: 100%; background: ${statusColor}; transition: width 0.2s;"></div>
+                        </div>
+                        ${item.status === 'error' ? `<div style="margin-top: 5px;"><button class="tool-btn" onclick="retryTransfer(${index}, event)">Retry</button></div>` : ''}
+                    </div>
+                `;
+            });
+
+            view.innerHTML = htmlStr;
+            scrollContainer.scrollTop = currentScroll;
+        }
+function _doRenderTransferQueue() {
             const list = document.getElementById('transfer-queue-list');
             const overallStatus = document.getElementById('transfer-overall-status');
             const miniProgress = document.getElementById('transfer-mini-progress');
@@ -1219,6 +1317,12 @@ document.addEventListener('DOMContentLoaded', () => {
             });
 
             list.innerHTML = htmlStr;
+
+            // Real-time update for full transfers tab
+            const tab = tabs[activeTabIndex];
+            if (tab && tab.path === 'transfers://') {
+                renderTransfersTabFull();
+            }
 
             if (activeCount > 0 || pendingCount > 0) {
                 overallStatus.innerText = `${activeCount + pendingCount} remaining`;
@@ -1304,16 +1408,32 @@ document.addEventListener('DOMContentLoaded', () => {
                 xhr.open('POST', `${coreUrl}/api/files/upload`, true);
                 if(authToken) xhr.setRequestHeader('X-Token', authToken);
 
+                item.startTime = Date.now();
+                item.lastUpdate = item.startTime;
+                item.speedBps = 0;
                 let lastLoaded = 0;
+
                 xhr.upload.onprogress = (e) => {
                     if (e.lengthComputable) {
                         item.loadedBytes = e.loaded;
                         item.totalBytes = e.total;
+
+                        const now = Date.now();
+                        const timeDiff = now - item.lastUpdate;
+                        // update speed if more than 500ms passed to smooth it out
+                        if (timeDiff > 500) {
+                            const bytesDiff = item.loadedBytes - lastLoaded;
+                            item.speedBps = (bytesDiff / (timeDiff / 1000));
+                            item.lastUpdate = now;
+                            lastLoaded = item.loadedBytes;
+                        }
+
                         renderTransferQueue();
                     }
                 };
 
                 xhr.onload = () => {
+                    item.speedBps = 0;
                     if(xhr.status === 200) {
                         resolve();
                     } else {
@@ -1321,6 +1441,7 @@ document.addEventListener('DOMContentLoaded', () => {
                     }
                 };
                 xhr.onerror = () => {
+                    item.speedBps = 0;
                     reject(new Error("Network error"));
                 };
                 xhr.send(formData);
